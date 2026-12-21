@@ -39,15 +39,28 @@ const packet = Buffer.alloc(6 + 6 * 16);
 packet.fill(0xff, 0, 6);
 for (let i = 0; i < 16; i++) bytes.copy(packet, 6 + i * 6);
 
+// Every broadcast address worth hitting: the LAN directed broadcast, the
+// limited broadcast, and the TV's own IP as a last resort.
+const targets = [broadcast, '255.255.255.255', TV_IP.startsWith('127.') ? broadcast : TV_IP];
+
+// A single unbound UDP send is unreliable — the packet can be dropped before
+// it leaves, and without SO_BROADCAST some stacks silently discard it. Bind to
+// the interface, set broadcast, and repeat the packet a few times so a lost
+// datagram does not cost a whole wake.
+const ROUNDS = 5;
 const socket = dgram.createSocket('udp4');
-const targets = [[broadcast, 9], ['255.255.255.255', 9]];
-let sent = 0;
-for (const [host, port] of targets) {
-  socket.send(packet, port, host, () => {
-    sent++;
-    if (sent === targets.length) {
+let round = 0;
+const sendAll = () => {
+  for (const host of targets) socket.send(packet, 9, host);
+};
+socket.bind(() => {
+  socket.setBroadcast(true);
+  const tick = setInterval(() => {
+    sendAll();
+    if (++round >= ROUNDS) {
+      clearInterval(tick);
       socket.close();
-      console.log(`sent to ${broadcast}:9 and 255.255.255.255:9 — the TV is up in ~10 s`);
+      console.log(`sent ${ROUNDS} rounds to ${targets.join(', ')} — the TV is up in ~10 s`);
     }
-  });
-}
+  }, 300);
+});
